@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Generative Lilies</title>
+<meta name="claude:search" content="An animated drawing of pink lilies and a pale gold bud on black, painted progressively with furry white fibres on an HTML canvas. Tap to redraw. Generative flower art.">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:manipulation}
+</style>
+</head>
+<body>
+<canvas id="art" aria-label="Animated pink lilies. Click to redraw."></canvas>
+<canvas id="fx" aria-hidden="true"></canvas>
+<script>
+const art = document.getElementById('art'), fx = document.getElementById('fx');
+const g = art.getContext('2d'), f = fx.getContext('2d');
+const TAU = Math.PI * 2;
+let seed, ops, done, edges, view;
+
+const rnd = (a = 1, b = 0) => {
+  seed = (seed * 16807) % 2147483647;
+  return b + (seed / 2147483647) * (a - b);
+};
+const bez = (p, t) => {
+  const u = 1 - t;
+  return [0, 1].map(i => u*u*u*p[0][i] + 3*u*u*t*p[1][i] + 3*u*t*t*p[2][i] + t*t*t*p[3][i]);
+};
+function line(c, x1, y1, x2, y2, color, w = 1) {
+  c.strokeStyle = color; c.lineWidth = w; c.lineCap = 'round';
+  c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
+}
+function dot(x, y, rx, ry, a, color) {
+  g.fillStyle = color; g.beginPath(); g.ellipse(x, y, rx, ry, a, 0, TAU); g.fill();
+}
+
+/* horizontal scan-like fibres behind the flowers */
+function streaks() {
+  const zones = [[520,330,95,75],[510,470,95,65],[585,620,75,55],[560,700,70,55],[660,350,55,60]];
+  for (const [cx, cy, w, h] of zones)
+    for (let i = 0; i < 85; i++) {
+      const x = cx + rnd(w, -w), y = cy + rnd(h, -h), l = rnd(75, 12), a = rnd(.38, .06);
+      ops.push(() => line(g, x - l/2, y, x + l/2, y + rnd(1.2, -1.2), `rgba(215,210,205,${a})`, rnd(1.1, .3)));
+    }
+}
+
+/* stem as a bezier drawn in small segments with a few fine hairs */
+function stem(p, w, leafy) {
+  for (let i = 0; i < 50; i++) ops.push(() => {
+    const [x, y] = bez(p, i/50), [x2, y2] = bez(p, (i+1)/50);
+    line(g, x, y, x2, y2, '#2f7d22', w);
+    line(g, x - w*.2, y, x2 - w*.2, y2, 'rgba(150,200,80,.55)', w*.25);
+    for (let k = 0; k < (leafy ? 3 : 1); k++)
+      line(g, x, y, x + rnd(9,-9), y + rnd(4,-6), 'rgba(170,220,140,.35)', .4);
+  });
+}
+
+/* petal outline: base -> tip, with width and sideways bend */
+function shape(bx, by, tx, ty, w, bend) {
+  const dx = tx-bx, dy = ty-by, L = Math.hypot(dx, dy), nx = -dy/L, ny = dx/L;
+  const P = (t, s) => [bx + dx*t + nx*s, by + dy*t + ny*s];
+  const left  = [P(0,3),  P(.25, w*.9+bend*.5), P(.65, w*.8+bend), P(1,0)];
+  const right = [P(1,0),  P(.65,-w*.8+bend),    P(.25,-w*.9+bend*.5), P(0,-3)];
+  const pts = [];
+  for (const side of [left, right])
+    for (let i = 0; i < 40; i++) {
+      const [x, y] = bez(side, i/40), j = i % 2 ? 1.8 : -1.2;
+      const [ax, ay] = bez(side, i/40 + .02);
+      const ex = ax-x, ey = ay-y, m = Math.hypot(ex, ey) || 1;
+      let ox = -ey/m, oy = ex/m;                       // edge normal
+      const [mx, my] = P(.5, bend*.6);
+      if ((x-mx)*ox + (y-my)*oy < 0) { ox = -ox; oy = -oy; }
+      pts.push([x + ox*rnd(j), y + oy*rnd(j), ox, oy]);
+    }
+  return { pts, P, L, bx, by, tx, ty, w, bend };
+}
+function path(c, pts) {
+  c.beginPath();
+  pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y));
+  c.closePath();
+}
+
+function petal(s, pale) {
+  const { pts, P, L, w, bend, bx, by } = s;
+  const colors = pale
+    ? ['#c9b63a', '#f2cf3f', '#f6e59a', '#e9a23b']
+    : ['#8f0630', '#e0104a', '#ff2d73', '#b9073f'];
+  // paint grows from the base to the tip
+  for (let i = 1; i <= 24; i++) ops.push(() => {
+    g.save(); path(g, pts); g.clip();
+    const gr = g.createLinearGradient(bx, by, s.tx, s.ty);
+    colors.forEach((c, k) => gr.addColorStop(k/3, c));
+    g.fillStyle = gr;
+    g.beginPath(); g.arc(bx, by, (L + w) * i/24, 0, TAU); g.fill();
+    g.restore();
+  });
+  // grain, veins and freckles, clipped to the petal
+  for (let k = 0; k < 14; k++) ops.push(() => {
+    g.save(); path(g, pts); g.clip();
+    for (let i = 0; i < 38; i++) {
+      const t = rnd(1), side = rnd(1,-1), off = side*w*.7 + bend*t;
+      const [x, y] = P(t, off), [x2, y2] = P(t + rnd(.13,.04), off*.85 + bend*.08);
+      const light = pale ? '255,250,200' : '255,120,165';
+      const dark = pale ? '205,100,40' : '110,0,35';
+      line(g, x, y, x2, y2, `rgba(${rnd(1) < .5 ? light : dark},${rnd(.45,.1)})`, rnd(1.8,.4));
+    }
+    for (let i = 0; i < 2; i++) {
+      const [x, y] = P(rnd(.55,.18), rnd(w*.3,-w*.3) + bend*.3);
+      dot(x, y, rnd(2,.7), rnd(2,.7), 0, 'rgba(70,0,20,.8)');
+    }
+    g.restore();
+  });
+  // golden throat and midrib
+  for (let i = 0; i < 16; i++) ops.push(() => {
+    g.save(); path(g, pts); g.clip();
+    for (let k = 0; k < 7; k++) {
+      const t = i/16 * (k ? rnd(.55,.2) : .8);
+      const [x, y] = P(t, bend*t*.8 + (k ? rnd(9,-9)*(1-t) : 0));
+      const [x2, y2] = P(t + .09, bend*(t+.09)*.8 + (k ? rnd(6,-6) : 0));
+      line(g, x, y, x2, y2, k < 4 ? 'rgba(255,190,20,.6)' : 'rgba(255,240,70,.65)', (1-t)*rnd(4,1.5));
+    }
+    g.restore();
+  });
+  // furry white / pale pink filaments along the edge
+  for (let i = 0; i < pts.length; i += 2) ops.push(() => {
+    for (let j = i; j < i+2; j++) {
+      const [x, y, ox, oy] = pts[j], [x2, y2] = pts[(j+1) % pts.length];
+      for (let k = 0; k < 11; k++) {
+        const t = rnd(1), px = x + (x2-x)*t, py = y + (y2-y)*t;
+        const long = rnd(1) < .025, len = long ? rnd(26,12) : rnd(9,2);
+        const hx = px + ox*len + rnd(4,-4), hy = py + oy*len + rnd(4,-4);
+        const col = rnd(1) < .65 ? '255,250,250' : '255,190,212';
+        line(g, px - ox*rnd(3), py - oy*rnd(3), hx, hy, `rgba(${col},${long ? .45 : rnd(.8,.25)})`, rnd(.8,.25));
+      }
+      edges.push([x, y, ox, oy]);
+    }
+  });
+}
+
+/* filaments with dark-red / orange anthers and yellow tips */
+function stamens(cx, cy, tips) {
+  for (const [tx, ty] of tips) {
+    const p = [[cx,cy], [cx+(tx-cx)*.3, cy+(ty-cy)*.15], [cx+(tx-cx)*.7, cy+(ty-cy)*.7], [tx,ty]];
+    for (let i = 0; i < 24; i++) ops.push(() => {
+      const [x, y] = bez(p, i/24), [x2, y2] = bez(p, (i+1)/24);
+      line(g, x, y, x2, y2, i < 12 ? '#e8b800' : '#f4ee45', 2.6 - i*.05);
+    });
+    ops.push(() => {
+      const a = Math.atan2(ty-cy, tx-cx) + 1.3;
+      dot(tx, ty, 7.5, 3.6, a, '#7a2306');
+      dot(tx, ty, 6, 2.5, a, '#f07a0a');
+      dot(tx + 1, ty - 1, 2, 1.3, a, '#ffd83a');
+    });
+  }
+}
+
+function flower(cx, cy, petals, tips) {
+  for (const [tx, ty, w, bend] of petals) petal(shape(cx, cy, tx, ty, w, bend));
+  stamens(cx, cy, tips);
+}
+
+function build() {
+  seed = 20261214; ops = []; edges = []; done = 0;
+  streaks();
+  stem([[466,860],[455,780],[470,700],[432,652]], 7, true);
+  stem([[482,862],[490,740],[540,600],[645,480]], 6, true);
+  stem([[474,862],[470,700],[540,470],[507,370]], 5, true);
+  stem([[494,862],[530,750],[570,650],[628,642]], 5, true);
+  // leaf / closed bud at the top
+  petal(shape(626,332, 686,232, 17, 6), true);
+  petal(shape(505,520, 540,462, 9, -4), true);
+  // hanging pale-gold lily
+  for (const [tx, ty, w, b] of [[542,773,25,-18],[716,796,24,22],[600,768,28,-6],[678,772,27,8],[640,752,23,0]])
+    petal(shape(624,638, tx,ty, w, b), true);
+  flower(505,368,
+    [[443,322,26,9],[562,264,35,-14],[612,333,31,10],[436,390,29,-8],[449,484,35,14]],
+    [[455,292],[482,297],[441,327],[447,352],[466,318]]);
+  flower(428,650,
+    [[382,510,31,10],[493,501,35,-14],[331,586,30,-16],[572,607,37,16],[456,780,45,-18]],
+    [[352,628],[357,663],[383,697],[362,609],[388,645]]);
+  flower(648,470,
+    [[643,328,40,8],[766,384,37,-12],[533,392,38,16],[764,520,33,12],[520,584,46,-20],[640,636,48,14]],
+    [[738,393],[752,412],[742,486],[706,512],[690,398]]);
+}
+
+function run(n) {
+  while (n-- > 0 && done < ops.length) ops[done++]();
+}
+
+function resize() {
+  const progress = ops ? done / ops.length : 0;
+  const d = Math.min(devicePixelRatio || 1, 2), W = innerWidth, H = innerHeight;
+  const s = Math.min(W / 480, H / 680);
+  view = [s*d, 0, 0, s*d, (W/2 - 548*s)*d, (H/2 - 545*s)*d];
+  for (const c of [art, fx]) { c.width = W*d; c.height = H*d; }
+  g.setTransform(...view); f.setTransform(...view);
+  build();
+  run(Math.floor(progress * ops.length));
+}
+
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+function frame(time) {
+  if (done < ops.length) run(Math.ceil(ops.length / 540));   // about 9 s at 60 fps
+  else if (!calm) {
+    // living shimmer: a few swaying hairs on a separate layer
+    f.save(); f.setTransform(1,0,0,1,0,0); f.clearRect(0, 0, fx.width, fx.height); f.restore();
+    for (let i = 0; i < edges.length; i += 3) {
+      const [x, y, ox, oy] = edges[i];
+      const sway = Math.sin(time/650 + i*.7) * 3, len = 7 + Math.sin(time/900 + i) * 3;
+      line(f, x, y, x + ox*len - oy*sway, y + oy*len + ox*sway, 'rgba(255,225,235,.42)', .55);
+    }
+  }
+  requestAnimationFrame(frame);
+}
+
+addEventListener('resize', resize);
+art.parentNode.addEventListener('click', () => {
+  f.save(); f.setTransform(1,0,0,1,0,0); f.clearRect(0, 0, fx.width, fx.height); f.restore();
+  ops = null; resize();
+});
+fx.style.pointerEvents = 'none';
+resize();
+if (calm) run(ops.length);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
